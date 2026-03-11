@@ -1,3 +1,5 @@
+"""Privacy helpers for masking/hashing sensitive fields before persistence."""
+
 import hashlib
 import json
 import os
@@ -6,16 +8,22 @@ from pathlib import Path
 from typing import Dict, Any
 
 
+DEFAULT_DATA_SALT = "change-me-in-production"
+
+
 def _salt() -> str:
-    return os.getenv("DATA_SALT", "change-me-in-production")
+    """Read configured data salt used in deterministic hashing."""
+    return os.getenv("DATA_SALT", DEFAULT_DATA_SALT)
 
 
 def hash_value(value: str) -> str:
+    """Hash a value with a salt so raw PII is not persisted."""
     digest = hashlib.sha256(f"{_salt()}::{value}".encode("utf-8")).hexdigest()
     return digest
 
 
 def mask_email(email: str) -> str:
+    """Mask an email's local part while preserving the domain."""
     if "@" not in email:
         return "***"
     local, domain = email.split("@", maxsplit=1)
@@ -27,6 +35,7 @@ def mask_email(email: str) -> str:
 
 
 def mask_phone(phone: str) -> str:
+    """Mask all but the last four digits of a phone number."""
     digits = "".join(ch for ch in phone if ch.isdigit())
     if len(digits) <= 4:
         return "*" * len(digits)
@@ -34,6 +43,7 @@ def mask_phone(phone: str) -> str:
 
 
 def anonymized_candidate_record(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Build a privacy-safe candidate record for local JSONL storage."""
     return {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "full_name": raw.get("full_name", ""),
@@ -52,6 +62,7 @@ def anonymized_candidate_record(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def append_jsonl(path: str, record: Dict[str, Any]) -> None:
+    """Append one JSON object line to the provided JSONL file path."""
     file_path = Path(path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     with file_path.open("a", encoding="utf-8") as handle:

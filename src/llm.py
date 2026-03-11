@@ -1,3 +1,5 @@
+"""LLM integration layer for question generation, translation, and sentiment analysis."""
+
 import os
 from json import loads
 from typing import Dict, List
@@ -5,8 +7,29 @@ from typing import Dict, List
 from src.prompts import fallback_questions_for_tech, question_generation_prompt
 
 
+OFF_TOPIC_KEYWORDS = {
+    "weather",
+    "news",
+    "politics",
+    "sports",
+    "movie",
+    "song",
+    "recipe",
+    "crypto",
+    "stock",
+    "astrology",
+    "joke",
+    "game",
+}
+
+ENABLE_LLM_SENTIMENT = os.getenv("ENABLE_LLM_SENTIMENT", "false").strip().lower() == "true"
+
+
 class LLMClient:
+    """Thin wrapper around the Groq client with deterministic fallbacks."""
+
     def __init__(self) -> None:
+        """Initialize model settings and optional Groq SDK client."""
         self.model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         self.api_key = os.getenv("GROQ_API_KEY", "").strip()
         self._client = None
@@ -20,7 +43,24 @@ class LLMClient:
                 self._client = None
 
     def enabled(self) -> bool:
+        """Return whether live LLM calls are available."""
         return self._client is not None
+
+    def _chat_completion(self, system_prompt: str, user_prompt: str, temperature: float) -> str:
+        """Execute a chat completion and return stripped assistant text."""
+        response = self._client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=temperature,
+        )
+        return (response.choices[0].message.content or "").strip()
+
+    def _fallback_stack_questions(self, tech_stack: List[str]) -> Dict[str, List[str]]:
+        """Build deterministic fallback questions for a full tech stack."""
+        return {tech: fallback_questions_for_tech(tech) for tech in tech_stack}
 
     def generate_tech_questions(
         self,
@@ -28,24 +68,18 @@ class LLMClient:
         years_experience: str,
         desired_positions: str,
     ) -> List[str]:
+        """Generate 3-5 technical questions for a single technology."""
         if not self._client:
             return fallback_questions_for_tech(tech)
 
         prompt = question_generation_prompt(tech, years_experience, desired_positions)
 
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a technical interviewer generating concise screening questions.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            text = self._chat_completion(
+                system_prompt="You are a technical interviewer generating concise screening questions.",
+                user_prompt=prompt,
                 temperature=0.4,
             )
-            text = (response.choices[0].message.content or "").strip()
             lines = [line.strip() for line in text.splitlines() if line.strip()]
 
             cleaned = []
@@ -69,11 +103,12 @@ class LLMClient:
         years_experience: str,
         desired_positions: str,
     ) -> Dict[str, List[str]]:
+        """Generate exactly three questions per technology in the candidate stack."""
         if not tech_stack:
             return {}
 
         if not self._client:
-            return {tech: fallback_questions_for_tech(tech) for tech in tech_stack}
+            return self._fallback_stack_questions(tech_stack)
 
         prompt = (
             "You are a senior technical interviewer. Generate screening questions for each technology below. "
@@ -90,18 +125,11 @@ class LLMClient:
         )
 
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "Return strict JSON only with technology keys and question arrays.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            content = self._chat_completion(
+                system_prompt="Return strict JSON only with technology keys and question arrays.",
+                user_prompt=prompt,
                 temperature=0.3,
             )
-            content = (response.choices[0].message.content or "").strip()
             if content.startswith("```"):
                 content = content.strip("`")
                 if content.lower().startswith("json"):
@@ -118,7 +146,7 @@ class LLMClient:
                 generated[tech] = cleaned
             return generated
         except Exception:
-            return {tech: fallback_questions_for_tech(tech) for tech in tech_stack}
+            return self._fallback_stack_questions(tech_stack)
 
     def answer_hiring_follow_up(
         self,
@@ -128,23 +156,10 @@ class LLMClient:
         recent_history: str = "",
         generated_questions_context: str = "",
     ) -> str:
-        off_topic_keywords = {
-            "weather",
-            "news",
-            "politics",
-            "sports",
-            "movie",
-            "song",
-            "recipe",
-            "crypto",
-            "stock",
-            "astrology",
-            "joke",
-            "game",
-        }
+        """Answer hiring-related follow-ups while redirecting off-topic requests."""
 
         lowered = user_message.strip().lower()
-        if any(word in lowered for word in off_topic_keywords):
+        if any(word in lowered for word in OFF_TOPIC_KEYWORDS):
             return (
                 "I am focused on TalentScout's hiring screening workflow. "
                 "I can clarify your technical questions, role fit, or next hiring steps."
@@ -170,23 +185,17 @@ class LLMClient:
         )
 
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are TalentScout Hiring Assistant focused strictly on hiring pre-screening.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            text = self._chat_completion(
+                system_prompt="You are TalentScout Hiring Assistant focused strictly on hiring pre-screening.",
+                user_prompt=prompt,
                 temperature=0.3,
             )
-            text = (response.choices[0].message.content or "").strip()
             return text or fallback
         except Exception:
             return fallback
 
     def translate_text(self, text: str, target_language: str) -> str:
+        """Translate assistant text to the requested language with static/LLM fallback."""
         if target_language.lower() == "english" or not text.strip():
             return text
 
@@ -255,23 +264,17 @@ class LLMClient:
         )
 
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a precise translation assistant.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            translated = self._chat_completion(
+                system_prompt="You are a precise translation assistant.",
+                user_prompt=prompt,
                 temperature=0.1,
             )
-            translated = (response.choices[0].message.content or "").strip()
             return translated or text
         except Exception:
             return text
 
     def analyze_sentiment(self, text: str) -> dict:
+        """Estimate sentiment label/score with local heuristics and optional LLM fallback."""
         fallback = {"label": "neutral", "score": 0.0}
         content = text.strip()
         if not content:
@@ -293,7 +296,8 @@ class LLMClient:
                 label = "negative"
             return {"label": label, "score": round(float(score), 2)}
 
-        if not self._client:
+        # Defaulting to local-only sentiment avoids adding LLM latency to each message.
+        if not ENABLE_LLM_SENTIMENT or not self._client:
             return fallback
 
         prompt = (
@@ -305,18 +309,11 @@ class LLMClient:
         )
 
         try:
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a sentiment analysis engine returning strict JSON only.",
-                    },
-                    {"role": "user", "content": prompt},
-                ],
+            content = self._chat_completion(
+                system_prompt="You are a sentiment analysis engine returning strict JSON only.",
+                user_prompt=prompt,
                 temperature=0,
             )
-            content = (response.choices[0].message.content or "").strip()
             data = loads(content)
             label = str(data.get("label", "neutral")).lower().strip()
             score = float(data.get("score", 0.0))

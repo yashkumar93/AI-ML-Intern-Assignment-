@@ -1,4 +1,6 @@
-from typing import Dict, List, Tuple
+"""Conversation state machine for the TalentScout screening assistant."""
+
+from typing import Any, Dict, List, Tuple
 
 from src.models import CandidateProfile
 from src.validators import (
@@ -72,6 +74,7 @@ FIELD_LABELS = {
 
 
 def init_state() -> Dict:
+    """Create a fresh conversation state for a new screening session."""
     return {
         "profile": CandidateProfile(),
         "active_field": FIELD_ORDER[0],
@@ -83,6 +86,7 @@ def init_state() -> Dict:
 
 
 def greeting() -> str:
+    """Return the assistant greeting and first profile question."""
     return (
         "Hello, I am TalentScout Hiring Assistant. I will collect your basic details and then "
         "ask technical screening questions based on your tech stack. "
@@ -92,10 +96,12 @@ def greeting() -> str:
 
 
 def ended_by_user(text: str) -> bool:
+    """Check whether the user requested to end the conversation."""
     return text.strip().lower() in EXIT_KEYWORDS
 
 
 def _looks_like_off_topic(text: str) -> bool:
+    """Heuristic detector for non-screening/off-topic messages."""
     lowered = text.strip().lower()
     if not lowered:
         return False
@@ -109,6 +115,7 @@ def _looks_like_off_topic(text: str) -> bool:
 
 
 def _looks_unclear(text: str) -> bool:
+    """Identify very short or ambiguous inputs that need clarification."""
     cleaned = text.strip().lower()
     if not cleaned:
         return True
@@ -118,6 +125,7 @@ def _looks_unclear(text: str) -> bool:
 
 
 def _support_text_for_field(field_name: str) -> str:
+    """Provide per-field formatting hints to guide user input."""
     examples = {
         "full_name": "Example: Alex Johnson",
         "email": "Example: alex.johnson@email.com",
@@ -131,6 +139,7 @@ def _support_text_for_field(field_name: str) -> str:
 
 
 def _set_profile_field(profile: CandidateProfile, field_name: str, value: str) -> Tuple[bool, str]:
+    """Validate and assign a profile field, returning success and optional error text."""
     value = value.strip()
 
     if field_name == "full_name":
@@ -172,7 +181,22 @@ def _set_profile_field(profile: CandidateProfile, field_name: str, value: str) -
     return True, ""
 
 
-def process_user_message(state: Dict, user_message: str) -> Tuple[Dict, List[str]]:
+def _increment_fallback(state: Dict[str, Any]) -> None:
+    """Increment retry counter used to decide when extra hints should appear."""
+    state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+
+
+def _prompt_with_optional_help(state: Dict[str, Any], field_name: str, responses: List[str]) -> None:
+    """Append the next field prompt and optional help example after repeated retries."""
+    prompt = FIELD_PROMPTS[field_name]
+    responses.append(prompt)
+    if int(state.get("fallback_count", 0)) >= 1:
+        responses.append(_support_text_for_field(field_name))
+    state["last_bot_prompt"] = prompt
+
+
+def process_user_message(state: Dict[str, Any], user_message: str) -> Tuple[Dict[str, Any], List[str]]:
+    """Process one user message and return updated state with assistant responses."""
     responses: List[str] = []
 
     if ended_by_user(user_message):
@@ -196,7 +220,7 @@ def process_user_message(state: Dict, user_message: str) -> Tuple[Dict, List[str
         if lowered in REPEAT_KEYWORDS:
             responses.append(state.get("last_bot_prompt", FIELD_PROMPTS[active_field]))
             responses.append(_support_text_for_field(active_field))
-            state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+            _increment_fallback(state)
             return state, responses
 
         if lowered in HELP_KEYWORDS:
@@ -206,17 +230,17 @@ def process_user_message(state: Dict, user_message: str) -> Tuple[Dict, List[str
             )
             responses.append(FIELD_PROMPTS[active_field])
             state["last_bot_prompt"] = FIELD_PROMPTS[active_field]
-            state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+            _increment_fallback(state)
             return state, responses
 
         if _looks_unclear(user_message):
             responses.append(
                 "I could not understand that clearly. I am focused on hiring-screening details only."
             )
-            responses.append(FIELD_PROMPTS[active_field])
-            responses.append(_support_text_for_field(active_field))
-            state["last_bot_prompt"] = FIELD_PROMPTS[active_field]
-            state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+            _prompt_with_optional_help(state, active_field, responses)
+            if int(state.get("fallback_count", 0)) == 0:
+                responses.append(_support_text_for_field(active_field))
+            _increment_fallback(state)
             return state, responses
 
         if _looks_like_off_topic(user_message):
@@ -224,11 +248,8 @@ def process_user_message(state: Dict, user_message: str) -> Tuple[Dict, List[str
                 "I am focused on TalentScout's initial hiring screening. "
                 "I can handle follow-up discussion after we complete your profile details."
             )
-            responses.append(FIELD_PROMPTS[active_field])
-            if int(state.get("fallback_count", 0)) >= 1:
-                responses.append(_support_text_for_field(active_field))
-            state["last_bot_prompt"] = FIELD_PROMPTS[active_field]
-            state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+            _prompt_with_optional_help(state, active_field, responses)
+            _increment_fallback(state)
             return state, responses
 
         ok, error = _set_profile_field(profile, active_field, user_message)
@@ -243,7 +264,7 @@ def process_user_message(state: Dict, user_message: str) -> Tuple[Dict, List[str
             if int(state.get("fallback_count", 0)) >= 1:
                 responses.append(_support_text_for_field(active_field))
             state["last_bot_prompt"] = FIELD_PROMPTS[active_field]
-            state["fallback_count"] = int(state.get("fallback_count", 0)) + 1
+            _increment_fallback(state)
             return state, responses
 
         state["fallback_count"] = 0
